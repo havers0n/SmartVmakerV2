@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import "dotenv/config";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { getPgClient } from "@scrimspec/db";
 import { db } from "@/shared/lib/db";
@@ -18,10 +18,16 @@ import { createGenerationRun, createVideoProject } from "./generation-runs";
 import { approveScenarioCandidate } from "./scenario-approval";
 import {
   enqueueImageGeneration,
+  deriveImageGenerationRequestStatus,
   getImageGenerationStatus,
   retryImageAttempt,
   ImageGenerationError,
+  getImageArtifactPreview,
 } from "./image-generation";
+const signer = vi.hoisted(() => ({ createDownloadUrl: vi.fn() }));
+vi.mock("@aec/storage-client", () => ({
+  createDownloadUrl: signer.createDownloadUrl,
+}));
 import {
   parseImageMeta,
   claimImageGenerationJob,
@@ -37,6 +43,27 @@ import type {
 
 const owner = randomUUID();
 const projects: string[] = [];
+const forbiddenPublicKeys = new Set([
+  "prompt",
+  "settings",
+  "storageKey",
+  "internalDiagnostics",
+  "idempotencyKey",
+  "requestFingerprint",
+  "lockedBy",
+  "lockedAt",
+  "queueStatus",
+  "lastError",
+]);
+
+function expectSafePublicPayload(value: unknown): void {
+  if (Array.isArray(value)) return value.forEach(expectSafePublicPayload);
+  if (!value || typeof value !== "object") return;
+  for (const [key, child] of Object.entries(value)) {
+    expect(forbiddenPublicKeys.has(key)).toBe(false);
+    expectSafePublicPayload(child);
+  }
+}
 
 const MINIMAL_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
@@ -120,6 +147,23 @@ describe.sequential("image-generation integration", () => {
       `approve:${randomUUID()}`,
     );
     return { project, run, approval, attempt, artifact };
+  }
+
+  async function assertQueuedJob(runId: string) {
+    const rows = await db.execute(sql`
+      SELECT attempt.id, attempt.status AS attempt_status, job.id AS job_id,
+        job.status AS job_status, job.available_at, NOW() AS database_now
+      FROM generation_pipeline.image_attempts attempt
+      JOIN jobs.image_generation_job_queue job ON job.attempt_id = attempt.id
+      WHERE attempt.run_id = ${runId}
+    `);
+    expect(rows.rows).toHaveLength(1);
+    const row = rows.rows[0] as Record<string, string>;
+    expect(row.attempt_status).toBe("queued");
+    expect(row.job_status).toBe("queued");
+    expect(new Date(row.available_at).getTime()).toBeLessThanOrEqual(
+      new Date(row.database_now).getTime(),
+    );
   }
 
   describe("enqueue", () => {
@@ -337,6 +381,9 @@ describe.sequential("image-generation integration", () => {
         key,
       );
 
+      await assertQueuedJob(run.id);
+      let claimError: unknown;
+
       const attempt = await claimImageGenerationJob(
         db,
         {
@@ -345,8 +392,12 @@ describe.sequential("image-generation integration", () => {
           imageArtifacts,
         },
         workerId,
+        (error) => {
+          claimError = error;
+        },
       );
 
+      expect(claimError).toBeUndefined();
       expect(attempt).not.toBeNull();
 
       const schema = { imageAttempts, imageGenerationJobQueue, imageArtifacts };
@@ -671,10 +722,196 @@ describe.sequential("image-generation integration", () => {
       );
 
       const status = await getImageGenerationStatus(owner, projects[0], run.id);
-      expect(status.plans).toHaveLength(1);
+      expect(status.scenePlans).toHaveLength(1);
       expect(status.requests).toHaveLength(1);
       expect(status.attempts).toHaveLength(1);
       expect(status.attempts[0].artifact).toBeNull();
+      expect(Object.keys(status).sort()).toEqual([
+        "attempts",
+        "currentApprovedRevisionId",
+        "requests",
+        "scenePlans",
+      ]);
+      expectSafePublicPayload(status);
+    });
+
+    it("keeps all public responses free of private image fields", async () => {
+      const { run, approval } = await fixture();
+      const key = `safe:${randomUUID()}`;
+      const enqueue = await enqueueImageGeneration(
+        owner,
+        projects[0],
+        run.id,
+        {
+          approvedRevisionId: approval.revision.id,
+          targets: [{ sceneIndex: 0, frameRole: "first" }],
+        },
+        key,
+      );
+      const replay = await enqueueImageGeneration(
+        owner,
+        projects[0],
+        run.id,
+        {
+          approvedRevisionId: approval.revision.id,
+          targets: [{ sceneIndex: 0, frameRole: "first" }],
+        },
+        key,
+      );
+      const [original] = await db
+        .select()
+        .from(imageAttempts)
+        .where(eq(imageAttempts.id, enqueue.attempts[0].id));
+      await db
+        .update(imageAttempts)
+        .set({ status: "running", startedAt: new Date().toISOString() })
+        .where(eq(imageAttempts.id, original.id));
+      await db
+        .update(imageAttempts)
+        .set({
+          status: "failed",
+          failureCode: "TEST",
+          failureSummary: "Test",
+          completedAt: new Date().toISOString(),
+        })
+        .where(eq(imageAttempts.id, original.id));
+      const retryKey = `safe-retry:${randomUUID()}`;
+      const retry = await retryImageAttempt(
+        owner,
+        projects[0],
+        run.id,
+        original.id,
+        retryKey,
+      );
+      const retryReplay = await retryImageAttempt(
+        owner,
+        projects[0],
+        run.id,
+        original.id,
+        retryKey,
+      );
+      const status = await getImageGenerationStatus(owner, projects[0], run.id);
+      [enqueue, replay, retry, retryReplay, status].forEach(
+        expectSafePublicPayload,
+      );
+    });
+
+    it("derives all public request statuses", () => {
+      expect(deriveImageGenerationRequestStatus([{ status: "queued" }])).toBe(
+        "queued",
+      );
+      expect(
+        deriveImageGenerationRequestStatus([
+          { status: "queued" },
+          { status: "running" },
+        ]),
+      ).toBe("processing");
+      expect(
+        deriveImageGenerationRequestStatus([
+          { status: "succeeded" },
+          { status: "running" },
+        ]),
+      ).toBe("processing");
+      expect(
+        deriveImageGenerationRequestStatus([{ status: "succeeded" }]),
+      ).toBe("completed");
+      expect(deriveImageGenerationRequestStatus([{ status: "failed" }])).toBe(
+        "failed",
+      );
+      expect(
+        deriveImageGenerationRequestStatus([
+          { status: "succeeded" },
+          { status: "failed" },
+        ]),
+      ).toBe("partially_failed");
+    });
+  });
+
+  describe("preview service", () => {
+    it("signs only an owned, valid artifact and rejects invalid keys before signing", async () => {
+      const { run, approval } = await fixture();
+      const createSucceededArtifact = async (
+        storageKey: (attemptId: string) => string,
+      ) => {
+        const created = await enqueueImageGeneration(
+          owner,
+          projects[0],
+          run.id,
+          {
+            approvedRevisionId: approval.revision.id,
+            targets: [{ sceneIndex: 0, frameRole: "first" }],
+          },
+          `preview:${randomUUID()}`,
+        );
+        const attempt = created.attempts[0];
+        const key = storageKey(attempt.id);
+        const [artifact] = await db.transaction(async (tx) => {
+          await tx
+            .update(imageAttempts)
+            .set({ status: "running", startedAt: new Date().toISOString() })
+            .where(eq(imageAttempts.id, attempt.id));
+          await tx
+            .update(imageAttempts)
+            .set({ status: "succeeded", completedAt: new Date().toISOString() })
+            .where(eq(imageAttempts.id, attempt.id));
+          return tx
+            .insert(imageArtifacts)
+            .values({
+              attemptId: attempt.id,
+              storageKey: key,
+              mimeType: "image/png",
+              byteSize: 1,
+              width: 1,
+              height: 1,
+              checksum: "a".repeat(64),
+            })
+            .returning();
+        });
+        return { attempt, key, artifact };
+      };
+      const { key, artifact } = await createSucceededArtifact(
+        (attemptId) => `images/runs/${run.id}/attempts/${attemptId}/output.png`,
+      );
+      signer.createDownloadUrl.mockResolvedValue("https://signed.test/image");
+      const result = await getImageArtifactPreview(
+        owner,
+        projects[0],
+        run.id,
+        artifact.id,
+      );
+      expect(Object.keys(result).sort()).toEqual(["expiresAt", "url"]);
+      expect(signer.createDownloadUrl).toHaveBeenCalledWith(key, 300);
+      await expect(
+        getImageArtifactPreview(randomUUID(), projects[0], run.id, artifact.id),
+      ).rejects.toMatchObject({ status: 404 });
+      await expect(
+        getImageArtifactPreview(owner, projects[0], randomUUID(), artifact.id),
+      ).rejects.toMatchObject({ status: 404 });
+      for (const invalidKey of [
+        (_attemptId: string) =>
+          `images/runs/${randomUUID()}/attempts/${randomUUID()}/output.png`,
+        (_attemptId: string) =>
+          `images/runs/${run.id}/attempts/${randomUUID()}/output.png`,
+        (_attemptId: string) => "images/runs/../output.png",
+        (_attemptId: string) => "https://example.test/output.png",
+        (attemptId: string) =>
+          `images/runs/${run.id}/attempts/${attemptId}/output.png?x=1`,
+        (attemptId: string) =>
+          `images/runs/${run.id}/attempts/${attemptId}/output.jpg`,
+        (_attemptId: string) => "unexpected/output.png",
+      ]) {
+        const invalid = await createSucceededArtifact(invalidKey);
+        signer.createDownloadUrl.mockClear();
+        await expect(
+          getImageArtifactPreview(
+            owner,
+            projects[0],
+            run.id,
+            invalid.artifact.id,
+          ),
+        ).rejects.toMatchObject({ status: 404 });
+        expect(signer.createDownloadUrl).not.toHaveBeenCalled();
+      }
     });
   });
 

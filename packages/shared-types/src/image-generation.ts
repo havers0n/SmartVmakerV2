@@ -7,6 +7,13 @@ export const imageAttemptStatusSchema = z.enum([
   "succeeded",
   "failed",
 ]);
+export const imageGenerationRequestStatusSchema = z.enum([
+  "queued",
+  "processing",
+  "completed",
+  "partially_failed",
+  "failed",
+]);
 
 export const imageGenerationTargetSchema = z
   .object({
@@ -26,8 +33,14 @@ export const publicScenePlanSchema = z.object({
   id: z.string().uuid(),
   runId: z.string().uuid(),
   revisionId: z.string().uuid(),
-  scenes: z.array(z.any()),
-  productionPlan: z.any().nullable(),
+  scenes: z.array(
+    z.object({
+      sceneIndex: z.number().int().min(0),
+      phase: z.string(),
+      description: z.string(),
+      duration: z.number(),
+    }),
+  ),
   requiredFrames: z.array(frameRoleSchema),
   createdAt: z.string(),
 });
@@ -39,8 +52,7 @@ export const publicImageGenerationRequestSchema = z.object({
   targets: z.array(imageGenerationTargetSchema),
   provider: z.string(),
   modelId: z.string(),
-  modelCatalogRevision: z.string().nullable(),
-  settings: z.record(z.any()),
+  status: imageGenerationRequestStatusSchema,
   createdAt: z.string(),
 });
 
@@ -53,7 +65,6 @@ export const publicImageAttemptSchema = z.object({
   frameRole: frameRoleSchema,
   attemptNumber: z.number().int().positive(),
   status: imageAttemptStatusSchema,
-  prompt: z.string(),
   provider: z.string(),
   modelId: z.string(),
   failureCode: z.string().nullable(),
@@ -66,23 +77,24 @@ export const publicImageAttemptSchema = z.object({
 export const publicImageArtifactSchema = z.object({
   id: z.string().uuid(),
   attemptId: z.string().uuid(),
-  storageKey: z.string(),
   mimeType: z.string(),
   byteSize: z.number().int().positive(),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   checksum: z.string(),
   createdAt: z.string(),
+  previewAvailable: z.boolean(),
 });
 
 export const imageGenerationStatusResponseSchema = z.object({
+  currentApprovedRevisionId: z.string().uuid().nullable(),
+  scenePlans: z.array(publicScenePlanSchema),
   requests: z.array(publicImageGenerationRequestSchema),
   attempts: z.array(
     publicImageAttemptSchema.extend({
       artifact: publicImageArtifactSchema.nullable(),
     }),
   ),
-  artifacts: z.array(publicImageArtifactSchema),
 });
 
 export const enqueueImageGenerationResponseSchema = z.object({
@@ -102,8 +114,16 @@ export const retryImageAttemptResponseSchema = z.object({
   }),
 });
 
+export const imageArtifactPreviewResponseSchema = z.object({
+  url: z.string().url(),
+  expiresAt: z.string(),
+});
+
 export type FrameRole = z.infer<typeof frameRoleSchema>;
 export type ImageAttemptStatus = z.infer<typeof imageAttemptStatusSchema>;
+export type ImageGenerationRequestStatus = z.infer<
+  typeof imageGenerationRequestStatusSchema
+>;
 export type ImageGenerationTarget = z.infer<typeof imageGenerationTargetSchema>;
 export type EnqueueImageGenerationInput = z.infer<
   typeof enqueueImageGenerationInputSchema
@@ -122,4 +142,7 @@ export type EnqueueImageGenerationResponse = z.infer<
 >;
 export type RetryImageAttemptResponse = z.infer<
   typeof retryImageAttemptResponseSchema
+>;
+export type ImageArtifactPreviewResponse = z.infer<
+  typeof imageArtifactPreviewResponseSchema
 >;

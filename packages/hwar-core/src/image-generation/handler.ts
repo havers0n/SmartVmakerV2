@@ -429,6 +429,7 @@ export async function claimImageGenerationJob(
   db: any,
   _schema: any,
   workerId: string,
+  onError?: (error: unknown) => void,
 ): Promise<ImageAttemptWithJob | null> {
   try {
     return await db.transaction(async (tx: any) => {
@@ -493,7 +494,8 @@ export async function claimImageGenerationJob(
         queueStatus: "processing",
       };
     });
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return null;
   }
 }
