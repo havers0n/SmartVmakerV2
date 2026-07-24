@@ -38,6 +38,10 @@ export const imageGenerationRequests = schema.imageGenerationRequests;
 export const imageAttempts = schema.imageAttempts;
 export const imageArtifacts = schema.imageArtifacts;
 export const imageGenerationJobQueue = schema.imageGenerationJobQueue;
+export const videoGenerationRequests = schema.videoGenerationRequests;
+export const videoAttempts = schema.videoAttempts;
+export const videoArtifacts = schema.videoArtifacts;
+export const videoGenerationJobQueue = schema.videoGenerationJobQueue;
 
 // AES Core - use tables mapping for consistency
 export const beats = schema.beats;

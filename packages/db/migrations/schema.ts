@@ -1006,6 +1006,156 @@ export const imageGenerationJobQueue = jobs.table(
   }),
 );
 
+export const videoGenerationRequests = generationPipeline.table(
+  "video_generation_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => generationRuns.id, { onDelete: "cascade" }),
+    scenePlanId: uuid("scene_plan_id").notNull(),
+    approvedRevisionId: uuid("approved_revision_id").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    targets: jsonb("targets").notNull(),
+    provider: text("provider").notNull(),
+    modelId: text("model_id").notNull(),
+    modelCatalogRevision: text("model_catalog_revision"),
+    settings: jsonb("settings").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    runIdempotencyUnique: unique(
+      "video_generation_requests_run_idempotency_unique",
+    ).on(table.runId, table.idempotencyKey),
+    runIdScenePlanUnique: unique(
+      "video_generation_requests_run_id_scene_plan_unique",
+    ).on(table.runId, table.id, table.scenePlanId),
+    runCreatedIdx: index("video_generation_requests_run_created_idx").on(
+      table.runId,
+      table.createdAt,
+    ),
+  }),
+);
+
+export const videoAttempts = generationPipeline.table(
+  "video_attempts",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => generationRuns.id, { onDelete: "cascade" }),
+    requestId: uuid("request_id").notNull(),
+    scenePlanId: uuid("scene_plan_id").notNull(),
+    sceneIndex: integer("scene_index").notNull(),
+    attemptNumber: integer("attempt_number").notNull(),
+    firstImageArtifactId: uuid("first_image_artifact_id").notNull(),
+    lastImageArtifactId: uuid("last_image_artifact_id").notNull(),
+    status: text("status").default("queued").notNull(),
+    prompt: text("prompt").notNull(),
+    provider: text("provider").notNull(),
+    modelId: text("model_id").notNull(),
+    settings: jsonb("settings").notNull(),
+    externalJobId: text("external_job_id"),
+    externalOutputRef: text("external_output_ref"),
+    failureCode: text("failure_code"),
+    failureSummary: text("failure_summary"),
+    internalDiagnostics: jsonb("internal_diagnostics"),
+    queuedAt: timestamp("queued_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    submittedAt: timestamp("submitted_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    lastPolledAt: timestamp("last_polled_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    downloadStartedAt: timestamp("download_started_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    completedAt: timestamp("completed_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+  },
+  (table) => ({
+    planSceneNumberUnique: unique("video_attempts_plan_scene_number_unique").on(
+      table.scenePlanId,
+      table.sceneIndex,
+      table.attemptNumber,
+    ),
+    runStatusIdx: index("video_attempts_run_status_idx").on(
+      table.runId,
+      table.status,
+    ),
+    requestIdx: index("video_attempts_request_idx").on(table.requestId),
+    planSceneIdx: index("video_attempts_plan_scene_idx").on(
+      table.scenePlanId,
+      table.sceneIndex,
+    ),
+  }),
+);
+
+export const videoArtifacts = generationPipeline.table(
+  "video_artifacts",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    attemptId: uuid("attempt_id")
+      .notNull()
+      .unique()
+      .references(() => videoAttempts.id, { onDelete: "cascade" }),
+    storageKey: text("storage_key").notNull(),
+    mimeType: text("mime_type").notNull(),
+    byteSize: bigint("byte_size", { mode: "number" }).notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    checksum: text("checksum").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    attemptIdx: index("video_artifacts_attempt_idx").on(table.attemptId),
+  }),
+);
+
+export const videoGenerationJobQueue = jobs.table(
+  "video_generation_job_queue",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    attemptId: uuid("attempt_id")
+      .notNull()
+      .unique()
+      .references(() => videoAttempts.id, { onDelete: "cascade" }),
+    status: text("status").default("queued").notNull(),
+    availableAt: timestamp("available_at", {
+      withTimezone: true,
+      mode: "string",
+    })
+      .defaultNow()
+      .notNull(),
+    lockedAt: timestamp("locked_at", { withTimezone: true, mode: "string" }),
+    lockedBy: uuid("locked_by"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    claimIdx: index("video_generation_job_queue_claim_idx").on(
+      table.status,
+      table.availableAt,
+      table.createdAt,
+    ),
+  }),
+);
+
 /** Immutable, user-approved snapshots selected from scenario artifacts. */
 export const approvedScenarioRevisions = generationPipeline.table(
   "approved_scenario_revisions",

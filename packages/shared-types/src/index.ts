@@ -10,6 +10,7 @@ export * from "./scenario-generation";
 export * from "./scenario-format-adherence";
 export * from "./creation-wizard";
 export * from "./image-generation";
+export * from "./video-generation";
 
 // ============================================================================
 // TASK TYPES

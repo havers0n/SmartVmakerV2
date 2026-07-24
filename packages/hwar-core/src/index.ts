@@ -341,3 +341,4 @@ export type {
 } from "./ai/types";
 export * from "./types/generation";
 export * from "./image-generation/index";
+export * from "./video-generation/index";
