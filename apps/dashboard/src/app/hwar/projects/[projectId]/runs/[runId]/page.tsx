@@ -16,6 +16,7 @@ import {
 } from "@/features/creation-v2/model";
 import { ScenarioState } from "@/features/creation-v2/scenario-state";
 import { ScenarioCandidateApprovalPanel } from "@/features/creation-v2/scenario-candidate-approval-panel";
+import { ImageGenerationPanel } from "@/features/creation-v2/image-generation-panel";
 
 export default function GenerationRunPage() {
   const { projectId, runId } = useParams<{
@@ -128,7 +129,10 @@ export default function GenerationRunPage() {
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
-            onClick={() => run.refetch()}
+            onClick={() => {
+              run.refetch();
+              void currentApproval.refetch();
+            }}
             disabled={run.isRefetching}
           >
             <RefreshCw
@@ -281,6 +285,22 @@ export default function GenerationRunPage() {
           )}
         </section>
       )}
+      {status === "ready" && currentApproval.data?.id ? (
+        <ImageGenerationPanel
+          projectId={projectId}
+          runId={runId}
+          currentApprovedRevisionId={currentApproval.data.id}
+          approvedSceneCount={
+            Array.isArray(currentApproval.data.scenes)
+              ? currentApproval.data.scenes.length
+              : 0
+          }
+          imageModel={{
+            provider: record(models.image).provider as string | undefined,
+            modelId: record(models.image).modelId as string | undefined,
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap gap-3">
         <Button asChild variant="outline">
           <Link href={`/hwar/create/v2?projectId=${projectId}&runId=${runId}`}>

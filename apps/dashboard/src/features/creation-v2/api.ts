@@ -1,5 +1,12 @@
 import { z } from "zod";
 import { scenarioArtifactResponseSchema } from "./model";
+import {
+  enqueueImageGenerationResponseSchema,
+  imageArtifactPreviewResponseSchema,
+  imageGenerationStatusResponseSchema,
+  retryImageAttemptResponseSchema,
+  type EnqueueImageGenerationInput,
+} from "@scrimspec/shared-types";
 
 export class GenerationApiError extends Error {
   constructor(
@@ -94,21 +101,24 @@ export const generationV2Api = {
   enqueueImageGeneration: (
     projectId: string,
     runId: string,
-    body: unknown,
+    body: EnqueueImageGenerationInput,
     key: string,
   ) =>
-    request<any>(
+    request(
       `/api/generation/video-projects/${projectId}/runs/${runId}/image-generation`,
       {
         method: "POST",
         headers: { "Idempotency-Key": key },
         body: JSON.stringify(body),
       },
+      enqueueImageGenerationResponseSchema,
     ),
 
   getImageGenerationStatus: (projectId: string, runId: string) =>
-    request<any>(
+    request(
       `/api/generation/video-projects/${projectId}/runs/${runId}/image-generation`,
+      undefined,
+      imageGenerationStatusResponseSchema,
     ),
 
   retryImageAttempt: (
@@ -117,8 +127,19 @@ export const generationV2Api = {
     attemptId: string,
     key: string,
   ) =>
-    request<any>(
+    request(
       `/api/generation/video-projects/${projectId}/runs/${runId}/image-generation/attempts/${attemptId}/retry`,
       { method: "POST", headers: { "Idempotency-Key": key } },
+      retryImageAttemptResponseSchema,
+    ),
+  getImageArtifactPreview: (
+    projectId: string,
+    runId: string,
+    artifactId: string,
+  ) =>
+    request(
+      `/api/generation/video-projects/${projectId}/runs/${runId}/image-artifacts/${artifactId}/preview`,
+      { cache: "no-store" },
+      imageArtifactPreviewResponseSchema,
     ),
 };

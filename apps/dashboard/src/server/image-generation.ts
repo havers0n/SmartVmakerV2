@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { enqueueImageGenerationInputSchema } from "@scrimspec/shared-types";
+import { createDownloadUrl } from "@aec/storage-client";
 import { compileKeyframePrompt } from "@scrimspec/hwar-core";
 import { db } from "@/shared/lib/db";
 import {
@@ -72,7 +73,32 @@ function computeFingerprint(input: {
   return createHash("sha256").update(canonical).digest("hex");
 }
 
-function publicRequest(row: typeof imageGenerationRequests.$inferSelect) {
+export const IMAGE_ARTIFACT_PREVIEW_TTL_SECONDS = 300;
+
+export function deriveImageGenerationRequestStatus(
+  attempts: Array<{ status: string }>,
+): "queued" | "processing" | "completed" | "partially_failed" | "failed" {
+  if (
+    attempts.length === 0 ||
+    attempts.every((attempt) => attempt.status === "queued")
+  )
+    return "queued";
+  if (
+    attempts.some(
+      (attempt) => attempt.status === "queued" || attempt.status === "running",
+    )
+  )
+    return "processing";
+  if (attempts.every((attempt) => attempt.status === "succeeded"))
+    return "completed";
+  if (attempts.every((attempt) => attempt.status === "failed")) return "failed";
+  return "partially_failed";
+}
+
+function publicRequest(
+  row: typeof imageGenerationRequests.$inferSelect,
+  status: ReturnType<typeof deriveImageGenerationRequestStatus>,
+) {
   return {
     id: row.id,
     runId: row.runId,
@@ -83,8 +109,7 @@ function publicRequest(row: typeof imageGenerationRequests.$inferSelect) {
     }>,
     provider: row.provider,
     modelId: row.modelId,
-    modelCatalogRevision: row.modelCatalogRevision,
-    settings: row.settings as Record<string, unknown>,
+    status,
     createdAt: row.createdAt,
   };
 }
@@ -99,7 +124,6 @@ function publicAttempt(row: typeof imageAttempts.$inferSelect) {
     frameRole: row.frameRole as "first" | "last",
     attemptNumber: row.attemptNumber,
     status: row.status as "queued" | "running" | "succeeded" | "failed",
-    prompt: row.prompt,
     provider: row.provider,
     modelId: row.modelId,
     failureCode: row.failureCode,
@@ -318,7 +342,10 @@ export async function enqueueImageGeneration(
         .where(eq(imageAttempts.requestId, existingFp.id));
 
       return {
-        request: publicRequest(existingFp),
+        request: publicRequest(
+          existingFp,
+          deriveImageGenerationRequestStatus(existingAttempts),
+        ),
         attempts: existingAttempts.map((a: any) => ({
           ...publicAttempt(a),
           artifact: null as any,
@@ -395,7 +422,7 @@ export async function enqueueImageGeneration(
       await tx.insert(imageGenerationJobQueue).values({
         attemptId: attempt.id,
         status: "queued",
-        availableAt: new Date().toISOString(),
+        availableAt: sql`NOW()`,
         createdAt: new Date().toISOString(),
       });
 
@@ -403,7 +430,7 @@ export async function enqueueImageGeneration(
     }
 
     return {
-      request: publicRequest(request),
+      request: publicRequest(request, "queued"),
       attempts: insertedAttempts.map((a: any) => ({
         ...publicAttempt(a),
         artifact: null as any,
@@ -524,14 +551,35 @@ export async function getImageGenerationStatus(
   );
 
   return {
-    plans: plans.map((p: any) => ({
+    currentApprovedRevisionId:
+      (
+        await db
+          .select()
+          .from(currentApprovedScenarioRevisions)
+          .where(eq(currentApprovedScenarioRevisions.runId, runId))
+          .limit(1)
+      )[0]?.revisionId ?? null,
+    scenePlans: plans.map((p: any) => ({
       id: p.id,
       runId: p.runId,
       revisionId: p.revisionId,
+      scenes: (p.scenes as any[]).map((scene, sceneIndex) => ({
+        sceneIndex,
+        phase: String(scene.phase ?? ""),
+        description: String(scene.description ?? ""),
+        duration: Number(scene.duration ?? 0),
+      })),
       requiredFrames: p.requiredFrames,
       createdAt: p.createdAt,
     })),
-    requests: requests.map(publicRequest),
+    requests: requests.map((request) =>
+      publicRequest(
+        request,
+        deriveImageGenerationRequestStatus(
+          allAttempts.filter((attempt) => attempt.requestId === request.id),
+        ),
+      ),
+    ),
     attempts: allAttempts.map((a: any) => ({
       ...publicAttempt(a),
       artifact: artifactByAttempt.has(a.id)
@@ -545,13 +593,13 @@ function publicArtifact(row: any) {
   return {
     id: row.id,
     attemptId: row.attemptId,
-    storageKey: row.storageKey,
     mimeType: row.mimeType,
     byteSize: row.byteSize,
     width: row.width,
     height: row.height,
     checksum: row.checksum,
     createdAt: row.createdAt,
+    previewAvailable: true,
   };
 }
 
@@ -660,7 +708,10 @@ export async function retryImageAttempt(
         .limit(1);
       if (retryAttempt) {
         return {
-          request: publicRequest(existingReq),
+          request: publicRequest(
+            existingReq,
+            deriveImageGenerationRequestStatus([retryAttempt]),
+          ),
           attempt: {
             ...publicAttempt(retryAttempt),
             artifact: null as any,
@@ -726,12 +777,12 @@ export async function retryImageAttempt(
     await tx.insert(imageGenerationJobQueue).values({
       attemptId: newAttempt.id,
       status: "queued",
-      availableAt: new Date().toISOString(),
+      availableAt: sql`NOW()`,
       createdAt: new Date().toISOString(),
     });
 
     return {
-      request: publicRequest(request),
+      request: publicRequest(request, "queued"),
       attempt: {
         ...publicAttempt(newAttempt),
         artifact: null as any,
@@ -740,4 +791,61 @@ export async function retryImageAttempt(
   });
 
   return result as { request: any; attempt: any };
+}
+
+function isExpectedImageArtifactKey(
+  key: string,
+  runId: string,
+  attemptId: string,
+) {
+  return key === `images/runs/${runId}/attempts/${attemptId}/output.png`;
+}
+
+export async function getImageArtifactPreview(
+  ownerIdInput: string,
+  projectIdInput: string,
+  runIdInput: string,
+  artifactIdInput: string,
+) {
+  const ownerId = z.string().uuid().parse(ownerIdInput);
+  const projectId = z.string().uuid().parse(projectIdInput);
+  const runId = z.string().uuid().parse(runIdInput);
+  const artifactId = z.string().uuid().parse(artifactIdInput);
+  const result = await db.execute(sql<{
+    storage_key: string;
+    attempt_id: string;
+  }>`
+    SELECT artifact.storage_key, artifact.attempt_id
+    FROM generation_pipeline.image_artifacts artifact
+    JOIN generation_pipeline.image_attempts attempt ON attempt.id = artifact.attempt_id
+    JOIN generation_pipeline.generation_runs run ON run.id = attempt.run_id
+    JOIN generation_pipeline.video_projects project ON project.id = run.project_id
+    WHERE artifact.id = ${artifactId} AND attempt.run_id = ${runId}
+      AND run.project_id = ${projectId} AND project.owner_id = ${ownerId}
+    LIMIT 1
+  `);
+  const artifact = result.rows[0] as
+    | { storage_key: string; attempt_id: string }
+    | undefined;
+  if (!artifact)
+    throw new GenerationFoundationError(404, "Image artifact not found");
+  if (
+    !isExpectedImageArtifactKey(
+      artifact.storage_key,
+      runId,
+      artifact.attempt_id,
+    )
+  ) {
+    throw new GenerationFoundationError(404, "Image artifact not found");
+  }
+  const url = await createDownloadUrl(
+    artifact.storage_key,
+    IMAGE_ARTIFACT_PREVIEW_TTL_SECONDS,
+  );
+  return {
+    url,
+    expiresAt: new Date(
+      Date.now() + IMAGE_ARTIFACT_PREVIEW_TTL_SECONDS * 1000,
+    ).toISOString(),
+  };
 }
