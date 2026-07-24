@@ -1084,9 +1084,11 @@ export const videoAttempts = generationPipeline.table(
     }),
   },
   (table) => ({
-    planSceneNumberUnique: unique(
-      "video_attempts_plan_scene_number_unique",
-    ).on(table.scenePlanId, table.sceneIndex, table.attemptNumber),
+    planSceneNumberUnique: unique("video_attempts_plan_scene_number_unique").on(
+      table.scenePlanId,
+      table.sceneIndex,
+      table.attemptNumber,
+    ),
     runStatusIdx: index("video_attempts_run_status_idx").on(
       table.runId,
       table.status,
