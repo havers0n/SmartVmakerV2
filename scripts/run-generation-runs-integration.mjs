@@ -42,6 +42,10 @@ const imageGenerationMigration = readFileSync(
   resolve(root, "packages/db/migrations/0033_durable_image_generation.sql"),
   "utf8",
 );
+const videoGenerationMigration = readFileSync(
+  resolve(root, "packages/db/migrations/0034_durable_video_generation.sql"),
+  "utf8",
+);
 const migrationJournal = JSON.parse(
   readFileSync(
     resolve(root, "packages/db/migrations/meta/_journal.json"),
@@ -67,16 +71,20 @@ const approvalJournalEntry = migrationJournal.entries.find(
 const imageGenerationJournalEntry = migrationJournal.entries.find(
   ({ tag }) => tag === "0033_durable_image_generation",
 );
+const videoGenerationJournalEntry = migrationJournal.entries.find(
+  ({ tag }) => tag === "0034_durable_video_generation",
+);
 if (
   !foundationJournalEntry ||
   !scenarioJournalEntry ||
   !creationWizardJournalEntry ||
   !productionContractJournalEntry ||
   !approvalJournalEntry ||
-  !imageGenerationJournalEntry
+  !imageGenerationJournalEntry ||
+  !videoGenerationJournalEntry
 ) {
   throw new Error(
-    "0028 through 0033 must all be present in the local migration journal",
+    "0028 through 0034 must all be present in the local migration journal",
   );
 }
 const migrationHistory = `
@@ -91,6 +99,7 @@ INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES
   ('${createHash("sha256").update(productionContractMigration).digest("hex")}', ${productionContractJournalEntry.when});
 INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('${createHash("sha256").update(approvalMigration).digest("hex")}', ${approvalJournalEntry.when});
 INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('${createHash("sha256").update(imageGenerationMigration).digest("hex")}', ${imageGenerationJournalEntry.when});
+INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('${createHash("sha256").update(videoGenerationMigration).digest("hex")}', ${videoGenerationJournalEntry.when});
 `;
 
 const bootstrap = `
@@ -216,6 +225,7 @@ try {
   psql(productionContractMigration);
   psql(approvalMigration);
   psql(imageGenerationMigration);
+  psql(videoGenerationMigration);
   psql(migrationHistory);
   run(pnpm, ["--filter", "@scrimspec/db", "migrations:preflight:generation"], {
     shell: process.platform === "win32",
@@ -247,6 +257,7 @@ try {
         "src/server/content-format-production-rules.integration.test.ts",
         "src/server/scenario-approval.integration.test.ts",
         "src/server/image-generation.integration.test.ts",
+        "src/server/video-generation.integration.test.ts",
       ],
       {
         shell: process.platform === "win32",

@@ -42,6 +42,8 @@ function state(
   journal0032 = false,
   schema0033 = false,
   journal0033 = false,
+  schema0034 = false,
+  journal0034 = false,
 ) {
   return [
     {
@@ -98,13 +100,22 @@ function state(
       objectTotal: 5,
       createdAt: journal0033 ? 33 : null,
     },
+    {
+      tag: "0034",
+      schemaPresent: schema0034,
+      journalPresent: journal0034,
+      hashMismatch: false,
+      objectCount: schema0034 ? 4 : 0,
+      objectTotal: 4,
+      createdAt: journal0034 ? 34 : null,
+    },
   ];
 }
 
 test("allows a normal 0028 then 0029 then 0030 migration", () => {
   assert.equal(
     classifyGenerationMigrationState(state(false, false, false, false)).code,
-    "APPLY_0028_THEN_0029_THEN_0030_THEN_0031_THEN_0032_THEN_0033",
+    "APPLY_0028_THEN_0029_THEN_0030_THEN_0031_THEN_0032_THEN_0033_THEN_0034",
   );
 });
 
@@ -173,8 +184,27 @@ test("accepts a fully applied state", () => {
         true,
         true,
         true,
+        true,
+        true,
       ),
     ).code,
     "UP_TO_DATE",
+  );
+});
+
+test("allows 0034 after fully journalled through 0033", () => {
+  assert.equal(
+    classifyGenerationMigrationState(
+      state(
+        true, true,
+        true, true,
+        true, true,
+        true, true,
+        true, true,
+        true, true,
+        false, false,
+      ),
+    ).code,
+    "APPLY_0034",
   );
 });

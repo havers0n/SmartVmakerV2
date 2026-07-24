@@ -62,6 +62,15 @@ const TARGETS = [
       "jobs.image_generation_job_queue",
     ],
   },
+  {
+    tag: "0034_durable_video_generation",
+    objects: [
+      "generation_pipeline.video_generation_requests",
+      "generation_pipeline.video_attempts",
+      "generation_pipeline.video_artifacts",
+      "jobs.video_generation_job_queue",
+    ],
+  },
 ];
 
 /**
@@ -89,6 +98,7 @@ export function classifyGenerationMigrationState(targets) {
     migration0031,
     migration0032,
     migration0033,
+    migration0034,
   ] = targets;
   for (const target of targets) {
     if (target.hashMismatch) {
@@ -155,6 +165,13 @@ export function classifyGenerationMigrationState(targets) {
       message: "0033 exists without 0032",
     };
   }
+  if (migration0034.schemaPresent && !migration0033.schemaPresent) {
+    return {
+      safe: false,
+      code: "0034_WITHOUT_0033",
+      message: "0034 exists without 0033",
+    };
+  }
   if (
     migration0028.journalPresent &&
     migration0029.journalPresent &&
@@ -200,6 +217,17 @@ export function classifyGenerationMigrationState(targets) {
     };
   }
   if (
+    migration0033.journalPresent &&
+    migration0034.journalPresent &&
+    migration0033.createdAt >= migration0034.createdAt
+  ) {
+    return {
+      safe: false,
+      code: "MIGRATION_ORDER_INVALID",
+      message: "0033 must precede 0034",
+    };
+  }
+  if (
     migration0029.journalPresent &&
     migration0030.journalPresent &&
     migration0029.createdAt >= migration0030.createdAt
@@ -213,8 +241,8 @@ export function classifyGenerationMigrationState(targets) {
   if (!migration0028.schemaPresent && !migration0028.journalPresent) {
     return {
       safe: true,
-      code: "APPLY_0028_THEN_0029_THEN_0030_THEN_0031_THEN_0032_THEN_0033",
-      message: "Safe to apply 0028 followed by 0029, 0030, 0031, 0032 and 0033",
+      code: "APPLY_0028_THEN_0029_THEN_0030_THEN_0031_THEN_0032_THEN_0033_THEN_0034",
+      message: "Safe to apply 0028 followed by 0029, 0030, 0031, 0032, 0033 and 0034",
     };
   }
   if (migration0028.schemaPresent && !migration0029.schemaPresent) {
@@ -240,10 +268,13 @@ export function classifyGenerationMigrationState(targets) {
   if (migration0032.schemaPresent && !migration0033.schemaPresent) {
     return { safe: true, code: "APPLY_0033", message: "Safe to apply 0033" };
   }
+  if (migration0033.schemaPresent && !migration0034.schemaPresent) {
+    return { safe: true, code: "APPLY_0034", message: "Safe to apply 0034" };
+  }
   return {
     safe: true,
     code: "UP_TO_DATE",
-    message: "0028 through 0033 are present in schema and journal",
+    message: "0028 through 0034 are present in schema and journal",
   };
 }
 
