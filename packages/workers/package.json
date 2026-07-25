@@ -16,9 +16,12 @@
     "dev:animation": "cross-env NODE_ENV=development tsx --watch src/animation-worker.ts",
     "dev:image": "cross-env NODE_ENV=development tsx --watch src/image-generation/image-worker-entry.ts",
     "dev:image:smoke": "cross-env NODE_ENV=development ALLOW_PAID_IMAGE_SMOKE_TEST=true tsx src/image-generation/smoke-test.ts",
+    "dev:video": "cross-env NODE_ENV=development tsx --watch src/video-generation/video-worker-entry.ts",
+    "dev:video:smoke": "cross-env NODE_ENV=development ALLOW_PAID_VIDEO_SMOKE_TEST=true VIDEO_SMOKE_CONFIRM=minimax-paid-call tsx src/video-generation/smoke-test.ts",
     "dev:cleanup": "tsx --watch src/cleanup-worker.ts",
     "test": "vitest run src/__tests__/scenario-worker.test.ts",
     "test:image": "vitest run src/__tests__/routing-provider-adapter.test.ts src/__tests__/image-normalizer.test.ts src/__tests__/r2-storage-adapter.test.ts src/__tests__/image-worker-runtime.test.ts",
+    "test:video": "vitest run src/__tests__/video-generation/",
     "clean": "rimraf dist"
   },
   "dependencies": {

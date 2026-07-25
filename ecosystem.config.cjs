@@ -77,5 +77,17 @@ module.exports = {
       // Provider timeout is 120s; allow current job and finalization to finish
       kill_timeout: 180000,
     },
+    {
+      name: "worker:video",
+      script: "dotenv",
+      args: "-e ./.env -- npm run dev:video",
+      cwd: path.resolve(__dirname, "packages/workers"),
+      log_date_format: "YYYY-MM-DD HH:mm:ss.SSS",
+      env: {
+        NODE_ENV: "development",
+      },
+      // Video generation timeout can be 300s+; allow current step to finish
+      kill_timeout: 360000,
+    },
   ],
 };

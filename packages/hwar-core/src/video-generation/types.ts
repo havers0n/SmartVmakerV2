@@ -25,6 +25,26 @@ export interface VideoAttemptWithJob {
   queueStatus: string;
 }
 
+export interface VideoSourceImageResolveInput {
+  artifactId: string;
+  runId: string;
+  scenePlanId: string;
+  sceneIndex: number;
+  frameRole: "first" | "last";
+  signal?: AbortSignal;
+}
+
+export interface VideoSourceImageResolveResult {
+  signedUrl: string;
+  expiresAt: Date;
+}
+
+export interface VideoSourceImageResolver {
+  resolve(
+    input: VideoSourceImageResolveInput,
+  ): Promise<VideoSourceImageResolveResult>;
+}
+
 export interface VideoProviderSubmitInput {
   attemptId: string;
   runId: string;
@@ -40,7 +60,10 @@ export interface VideoProviderSubmitInput {
 }
 
 export interface VideoProviderAdapter {
-  submit(input: VideoProviderSubmitInput): Promise<{
+  submit(
+    input: VideoProviderSubmitInput,
+    signal?: AbortSignal,
+  ): Promise<{
     externalJobId: string;
     providerRequestId?: string;
   }>;
@@ -68,7 +91,7 @@ export interface VideoProbeResult {
 }
 
 export interface VideoProbeAdapter {
-  probe(buffer: Buffer): Promise<VideoProbeResult>;
+  probe(buffer: Buffer, signal?: AbortSignal): Promise<VideoProbeResult>;
 }
 
 export interface VideoStorageAdapter {
