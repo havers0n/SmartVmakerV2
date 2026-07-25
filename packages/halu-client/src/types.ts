@@ -152,7 +152,7 @@ export interface ImageToImageRequest {
  */
 export interface ImageData {
   url?: string; // When response_format is 'url'
-  image_base64?: string; // When response_format is 'base64'
+  image_base64?: string | string[]; // When response_format is 'base64'
 }
 
 /**
@@ -160,7 +160,7 @@ export interface ImageData {
  */
 export interface ImageGenerationResponse {
   created: number; // Unix timestamp
-  data: ImageData[];
+  data: ImageData[] | ImageData;
   base_resp: BaseResponse;
 }
 
