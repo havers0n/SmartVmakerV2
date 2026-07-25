@@ -12,6 +12,14 @@ type ImageWorkerModules = typeof import("./image-worker-runtime.js") &
   typeof import("@scrimspec/db");
 type WorkerLogger = ReturnType<ImageWorkerModules["createLogger"]>;
 
+type ShutdownRuntime = {
+  requestShutdown(): void;
+};
+
+type ShutdownLogger = {
+  fatal(message: string): void;
+};
+
 let workerLogger: WorkerLogger | undefined;
 
 export async function loadImageWorkerModules(): Promise<ImageWorkerModules> {
@@ -71,6 +79,41 @@ function validateEnv(logger: WorkerLogger): void {
   logger.info({ hasGemini, hasMiniMax }, "Image worker environment validated");
 }
 
+export function setupShutdownHandlers(
+  runtime: ShutdownRuntime,
+  logger: ShutdownLogger,
+  shutdownTimeoutMs: number,
+): () => void {
+  let shutdownWatchdog: ReturnType<typeof setTimeout> | undefined;
+
+  const requestShutdown = () => {
+    runtime.requestShutdown();
+
+    if (shutdownWatchdog) {
+      return;
+    }
+
+    shutdownWatchdog = setTimeout(() => {
+      process.emit("SIGALRM" as any);
+    }, shutdownTimeoutMs + 10_000).unref();
+  };
+
+  process.once("SIGTERM", requestShutdown);
+  process.once("SIGINT", requestShutdown);
+
+  process.once("SIGALRM", () => {
+    logger.fatal("Shutdown timeout exceeded; forcing exit");
+    process.exit(1);
+  });
+
+  return () => {
+    if (shutdownWatchdog) {
+      clearTimeout(shutdownWatchdog);
+      shutdownWatchdog = undefined;
+    }
+  };
+}
+
 async function main(): Promise<void> {
   const {
     createLogger,
@@ -117,19 +160,17 @@ async function main(): Promise<void> {
     logger,
   });
 
-  process.once("SIGTERM", () => runtime.requestShutdown());
-  process.once("SIGINT", () => runtime.requestShutdown());
+  const clearShutdownWatchdog = setupShutdownHandlers(
+    runtime,
+    logger,
+    SHUTDOWN_TIMEOUT_MS,
+  );
 
-  process.once("SIGALRM", () => {
-    logger.fatal("Shutdown timeout exceeded; forcing exit");
-    process.exit(1);
-  });
-
-  setTimeout(() => {
-    process.emit("SIGALRM" as any);
-  }, SHUTDOWN_TIMEOUT_MS + 10_000).unref();
-
-  await runtime.run();
+  try {
+    await runtime.run();
+  } finally {
+    clearShutdownWatchdog();
+  }
 }
 
 if (process.env.NODE_ENV !== "test") {

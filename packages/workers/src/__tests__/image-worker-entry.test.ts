@@ -35,3 +35,45 @@ describe("image worker environment bootstrap", () => {
     });
   });
 });
+
+describe("image worker shutdown watchdog", () => {
+  it("arms only once after shutdown is requested", async () => {
+    process.env.NODE_ENV = "test";
+    const { setupShutdownHandlers } = await import(
+      "../image-generation/image-worker-entry"
+    );
+    const runtime = { requestShutdown: vi.fn() };
+    const logger = { fatal: vi.fn() };
+    const signalHandlers = new Map<string, () => void>();
+    const watchdog = {
+      unref: vi.fn().mockReturnThis(),
+    } as unknown as ReturnType<typeof setTimeout>;
+    const setTimeoutSpy = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockReturnValue(watchdog);
+
+    vi.spyOn(process, "once").mockImplementation((event, listener) => {
+      signalHandlers.set(String(event), listener as () => void);
+      return process;
+    });
+
+    const clearShutdownWatchdog = setupShutdownHandlers(
+      runtime,
+      logger,
+      180_000,
+    );
+
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+    signalHandlers.get("SIGINT")?.();
+    expect(runtime.requestShutdown).toHaveBeenCalledTimes(1);
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 190_000);
+
+    signalHandlers.get("SIGTERM")?.();
+    expect(runtime.requestShutdown).toHaveBeenCalledTimes(2);
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+    clearShutdownWatchdog();
+  });
+});
