@@ -6,6 +6,42 @@ import type {
 } from "@scrimspec/hwar-core";
 
 const PROVIDER_TIMEOUT_MS = 120_000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+export function extractMiniMaxImageBase64(
+  response: unknown,
+): string | undefined {
+  if (!response || typeof response !== "object") {
+    return undefined;
+  }
+
+  const data = (response as { data?: unknown }).data;
+  if (Array.isArray(data)) {
+    const legacyImage = data.find(
+      (item): item is { image_base64: string } =>
+        !!item &&
+        typeof item === "object" &&
+        typeof (item as { image_base64?: unknown }).image_base64 === "string" &&
+        (item as { image_base64: string }).image_base64.length > 0,
+    );
+    return legacyImage?.image_base64;
+  }
+
+  if (data && typeof data === "object") {
+    const imageBase64 = (data as { image_base64?: unknown }).image_base64;
+    if (typeof imageBase64 === "string") {
+      return imageBase64.length > 0 ? imageBase64 : undefined;
+    }
+    if (Array.isArray(imageBase64)) {
+      return imageBase64.find(
+        (value): value is string =>
+          typeof value === "string" && value.length > 0,
+      );
+    }
+  }
+
+  return undefined;
+}
 
 export function createMiniMaxProviderAdapter(): ProviderAdapter {
   return { generate };
@@ -72,17 +108,7 @@ async function generate(
     throw error;
   }
 
-  const dataArray = response.data;
-  let base64: string | undefined;
-  if (Array.isArray(dataArray)) {
-    base64 = dataArray[0]?.image_base64;
-  } else if (
-    dataArray &&
-    typeof dataArray === "object" &&
-    "image_base64" in dataArray
-  ) {
-    base64 = (dataArray as Record<string, unknown>).image_base64 as string;
-  }
+  const base64 = extractMiniMaxImageBase64(response);
 
   if (!base64 || typeof base64 !== "string" || base64.length === 0) {
     throw new Error(
@@ -97,7 +123,7 @@ async function generate(
     );
   }
 
-  if (buffer.length > 20 * 1024 * 1024) {
+  if (buffer.length > MAX_IMAGE_BYTES) {
     throw new Error(
       "PROVIDER_INVALID_RESPONSE: MiniMax response exceeds 20MB limit",
     );
