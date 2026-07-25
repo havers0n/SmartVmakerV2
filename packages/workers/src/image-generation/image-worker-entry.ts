@@ -3,34 +3,48 @@ import path from "path";
 
 dotenv.config({ path: path.resolve(__dirname, "../../../../.env") });
 
-import { createLogger } from "@aec/logger";
-import { getDrizzleClient } from "@scrimspec/db";
-import {
-  ImageWorkerRuntime,
-  SHUTDOWN_TIMEOUT_MS,
-} from "./image-worker-runtime.js";
-import { createGeminiProviderAdapter } from "./gemini-provider-adapter.js";
-import { createMiniMaxProviderAdapter } from "./minimax-provider-adapter.js";
-import { RoutingImageProviderAdapter } from "./routing-provider-adapter.js";
-import { createR2StorageAdapter } from "./r2-storage-adapter.js";
+type ImageWorkerModules = typeof import("./image-worker-runtime.js") &
+  typeof import("./gemini-provider-adapter.js") &
+  typeof import("./minimax-provider-adapter.js") &
+  typeof import("./routing-provider-adapter.js") &
+  typeof import("./r2-storage-adapter.js") &
+  typeof import("@aec/logger") &
+  typeof import("@scrimspec/db");
+type WorkerLogger = ReturnType<ImageWorkerModules["createLogger"]>;
 
-const logger = createLogger({ name: "image-worker" });
+let workerLogger: WorkerLogger | undefined;
 
-process.on("uncaughtException", (err) => {
-  const msg = String(err);
-  if (
-    msg.includes("ECONNRESET") ||
-    msg.includes("Connection terminated") ||
-    msg.includes("57P01")
-  ) {
-    logger.warn("DB connection glitch intercepted. Staying alive.");
-    return;
-  }
-  logger.fatal({ err }, "Uncaught exception");
-  process.exit(1);
-});
+export async function loadImageWorkerModules(): Promise<ImageWorkerModules> {
+  const [
+    loggerModule,
+    dbModule,
+    runtimeModule,
+    geminiModule,
+    minimaxModule,
+    routingModule,
+    storageModule,
+  ] = await Promise.all([
+    import("@aec/logger"),
+    import("@scrimspec/db"),
+    import("./image-worker-runtime.js"),
+    import("./gemini-provider-adapter.js"),
+    import("./minimax-provider-adapter.js"),
+    import("./routing-provider-adapter.js"),
+    import("./r2-storage-adapter.js"),
+  ]);
 
-function validateEnv(): void {
+  return {
+    ...loggerModule,
+    ...dbModule,
+    ...runtimeModule,
+    ...geminiModule,
+    ...minimaxModule,
+    ...routingModule,
+    ...storageModule,
+  } as ImageWorkerModules;
+}
+
+function validateEnv(logger: WorkerLogger): void {
   const dbUrl = process.env.DRIZZLE_DATABASE_URL;
   if (!dbUrl || dbUrl.includes("[YOUR_PASSWORD]")) {
     throw new Error("DRIZZLE_DATABASE_URL is not configured");
@@ -58,7 +72,33 @@ function validateEnv(): void {
 }
 
 async function main(): Promise<void> {
-  validateEnv();
+  const {
+    createLogger,
+    getDrizzleClient,
+    ImageWorkerRuntime,
+    SHUTDOWN_TIMEOUT_MS,
+    createGeminiProviderAdapter,
+    createMiniMaxProviderAdapter,
+    RoutingImageProviderAdapter,
+    createR2StorageAdapter,
+  } = await loadImageWorkerModules();
+  const logger = createLogger({ name: "image-worker" });
+  workerLogger = logger;
+  validateEnv(logger);
+
+  process.on("uncaughtException", (err) => {
+    const msg = String(err);
+    if (
+      msg.includes("ECONNRESET") ||
+      msg.includes("Connection terminated") ||
+      msg.includes("57P01")
+    ) {
+      logger.warn("DB connection glitch intercepted. Staying alive.");
+      return;
+    }
+    logger.fatal({ err }, "Uncaught exception");
+    process.exit(1);
+  });
 
   const db = getDrizzleClient();
   const gemini = process.env.GEMINI_API_KEY
@@ -94,7 +134,11 @@ async function main(): Promise<void> {
 
 if (process.env.NODE_ENV !== "test") {
   main().catch((error) => {
-    logger.fatal({ err: error }, "Image worker terminated");
+    if (workerLogger) {
+      workerLogger.fatal({ err: error }, "Image worker terminated");
+    } else {
+      console.error("Image worker terminated", error);
+    }
     process.exitCode = 1;
   });
 }

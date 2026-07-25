@@ -91,7 +91,7 @@ async function recoverCaseB(
       ),
       update_jobs AS (
         UPDATE jobs.image_generation_job_queue job
-        SET status = 'failed', last_error = 'Image generation was interrupted. Retrying may create another provider request.', completed_at = ${now}
+        SET status = 'failed', last_error = 'Image generation was interrupted. Retrying may create another provider request.'
         FROM stale
         WHERE job.id = stale.job_id
       )

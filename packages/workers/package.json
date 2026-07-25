@@ -20,7 +20,7 @@
     "dev:video:smoke": "cross-env NODE_ENV=development ALLOW_PAID_VIDEO_SMOKE_TEST=true VIDEO_SMOKE_CONFIRM=minimax-paid-call tsx src/video-generation/smoke-test.ts",
     "dev:cleanup": "tsx --watch src/cleanup-worker.ts",
     "test": "vitest run src/__tests__/scenario-worker.test.ts",
-    "test:image": "vitest run src/__tests__/routing-provider-adapter.test.ts src/__tests__/image-normalizer.test.ts src/__tests__/r2-storage-adapter.test.ts src/__tests__/image-worker-runtime.test.ts",
+    "test:image": "vitest run src/__tests__/routing-provider-adapter.test.ts src/__tests__/image-normalizer.test.ts src/__tests__/r2-storage-adapter.test.ts src/__tests__/image-worker-runtime.test.ts src/__tests__/image-worker-entry.test.ts src/__tests__/recovery.test.ts",
     "test:video": "vitest run src/__tests__/video-generation/ --maxWorkers=1 --minWorkers=1",
     "clean": "rimraf dist"
   },
