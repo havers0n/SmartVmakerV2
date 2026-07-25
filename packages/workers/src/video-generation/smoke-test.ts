@@ -4,54 +4,33 @@ import path from "path";
 dotenv.config({ path: path.resolve(__dirname, "../../../../.env") });
 
 import { getDrizzleClient, getPgClient } from "@scrimspec/db";
-import {
-  processVideoGenerationStep,
-  type VideoAttemptWithJob,
-} from "@scrimspec/hwar-core";
+import { type VideoAttemptWithJob } from "@scrimspec/hwar-core";
 import * as schema from "@scrimspec/db";
 import { createMiniMaxVideoProviderAdapter } from "./minimax-video-provider-adapter.js";
 import { RoutingVideoProviderAdapter } from "./routing-video-provider-adapter.js";
 import { createR2VideoSourceImageResolver } from "./r2-video-source-resolver.js";
 import { createFfprobeVideoProbeAdapter } from "./ffprobe-video-probe-adapter.js";
 import { createR2VideoStorageAdapter } from "./r2-video-storage-adapter.js";
+import { checkFfprobeAvailable } from "./ffprobe-video-probe-adapter.js";
+import {
+  ALLOW_FLAG,
+  ATTEMPT_ID_ENV,
+  MAX_DURATION_ENV,
+  preflightVideoSmoke,
+  checkVideoSmokeGuards,
+} from "./smoke-test-config.js";
+import { runSmokeLoop } from "./smoke-loop.js";
+import { processVideoGenerationStep } from "@scrimspec/hwar-core";
 
-const ALLOW_FLAG = "ALLOW_PAID_VIDEO_SMOKE_TEST";
-const ATTEMPT_ID_ENV = "VIDEO_SMOKE_ATTEMPT_ID";
-const CONFIRM_FLAG = "VIDEO_SMOKE_CONFIRM";
+export { checkVideoSmokeGuards, preflightVideoSmoke };
+export type {
+  VideoSmokeGuardResult,
+  VideoSmokePreflightResult,
+} from "./smoke-test-config.js";
 
-export interface VideoSmokeGuardResult {
-  allowed: boolean;
-  reason?: string;
-}
+export { runSmokeLoop } from "./smoke-loop.js";
 
-export function checkVideoSmokeGuards(): VideoSmokeGuardResult {
-  if (process.env[ALLOW_FLAG] !== "true") {
-    return {
-      allowed: false,
-      reason: `${ALLOW_FLAG} is not set to "true"`,
-    };
-  }
-
-  const attemptId = process.env[ATTEMPT_ID_ENV];
-  if (!attemptId) {
-    return {
-      allowed: false,
-      reason: `${ATTEMPT_ID_ENV} is not set`,
-    };
-  }
-
-  const confirmValue = process.env[CONFIRM_FLAG];
-  if (confirmValue !== undefined && confirmValue !== "minimax-paid-call") {
-    return {
-      allowed: false,
-      reason: `${CONFIRM_FLAG} must be set to "minimax-paid-call" to confirm paid call intent`,
-    };
-  }
-
-  return { allowed: true };
-}
-
-async function claimSpecificAttempt(
+export async function claimSpecificAttempt(
   attemptId: string,
   workerId: string,
 ): Promise<VideoAttemptWithJob | null> {
@@ -128,7 +107,29 @@ async function claimSpecificAttempt(
   }
 }
 
+async function getAttemptStatus(attemptId: string): Promise<string | null> {
+  const pg = getPgClient();
+  try {
+    const result = await pg.query(
+      `SELECT status FROM generation_pipeline.video_attempts WHERE id = $1`,
+      [attemptId],
+    );
+    if (result.rows.length === 0) return null;
+    return String(result.rows[0].status);
+  } catch {
+    return null;
+  }
+}
+
 async function main(): Promise<void> {
+  const preflight = preflightVideoSmoke();
+  if (!preflight.ok) {
+    console.error(
+      `[smoke] Preflight failed. Missing: ${preflight.missing.join(", ")}`,
+    );
+    process.exit(1);
+  }
+
   const guard = checkVideoSmokeGuards();
   if (!guard.allowed) {
     if (process.env[ALLOW_FLAG] !== "true") {
@@ -141,32 +142,20 @@ async function main(): Promise<void> {
     process.exit(guard.reason?.includes("ALLOW") ? 0 : 1);
   }
 
+  const ffprobeOk = await checkFfprobeAvailable();
+  if (!ffprobeOk) {
+    console.error("[smoke] ffprobe is not available. Exiting.");
+    process.exit(1);
+  }
+
   const attemptId = process.env[ATTEMPT_ID_ENV]!;
-  const workerId = `video-smoke-${attemptId}`;
-
-  console.log(`[smoke] Will process attempt ${attemptId} only.`);
-
-  const attempt = await claimSpecificAttempt(attemptId, workerId);
-  if (!attempt) {
-    console.error(
-      `[smoke] Attempt ${attemptId} not found, not claimable, or already in terminal state.`,
-    );
-    process.exit(1);
-  }
-
-  console.log(
-    `[smoke] Claimed: provider=${attempt.provider}, model=${attempt.modelId}, status=${attempt.status}`,
-  );
-
-  const apiKey = process.env.MINIMAX_API_KEY;
-  if (!apiKey) {
-    console.error("[smoke] MINIMAX_API_KEY is not configured. Exiting.");
-    process.exit(1);
-  }
-
+  const maxDurationMs = process.env[MAX_DURATION_ENV]
+    ? parseInt(process.env[MAX_DURATION_ENV], 10)
+    : undefined;
   const db = getDrizzleClient();
+
   const minimax = createMiniMaxVideoProviderAdapter({
-    apiKey: apiKey!,
+    apiKey: process.env.MINIMAX_API_KEY!,
     baseUrl: (process.env.MINIMAX_BASE_URL || "https://api.minimaxi.com")
       .replace(/\/$/, "")
       .replace(/\/v\d+$/, ""),
@@ -176,50 +165,21 @@ async function main(): Promise<void> {
   const storage = createR2VideoStorageAdapter();
   const sourceResolver = createR2VideoSourceImageResolver();
 
-  const maxAttempts = 120;
-  let stepCount = 0;
+  console.log("[smoke] Preflight passed. All configuration variables are set.");
 
-  for (let i = 0; i < maxAttempts; i++) {
-    const result = await processVideoGenerationStep(
-      {
-        db,
-        logger: console,
-        schema,
-        sourceResolver,
-      },
-      attempt,
-      workerId,
-      provider,
-      probe,
-      storage,
-    );
-
-    stepCount++;
-    console.log(
-      `[smoke] Step ${stepCount}: status=${result.status}, failureCode=${result.failureCode ?? "none"}`,
-    );
-
-    if (result.status === "succeeded" || result.status === "failed") {
-      if (result.meta) {
-        console.log(
-          `[smoke] Dimensions: ${result.meta.width}x${result.meta.height}`,
-        );
-        console.log(`[smoke] Checksum: ${result.meta.checksum}`);
-      }
-      if (result.storageKey) {
-        console.log(`[smoke] Storage key: ${result.storageKey}`);
-      }
-      console.log("[smoke] Smoke test complete.");
-      return;
-    }
-
-    if (result.status === "requeued") {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-    }
-  }
-
-  console.error(`[smoke] Maximum steps (${maxAttempts}) exceeded. Exiting.`);
-  process.exit(1);
+  await runSmokeLoop({
+    attemptId,
+    maxDurationMs,
+    db,
+    schema,
+    provider,
+    probe,
+    storage,
+    sourceResolver,
+    processStep: processVideoGenerationStep,
+    claimFn: claimSpecificAttempt,
+    statusFn: getAttemptStatus,
+  });
 }
 
 if (process.env.NODE_ENV !== "test") {
