@@ -4,6 +4,7 @@ import type {
   VideoProviderAdapter,
   VideoProbeAdapter,
   VideoStorageAdapter,
+  VideoSourceImageResolver,
   ProcessVideoStepResult,
   VideoProbeResult,
 } from "./types";
@@ -12,6 +13,7 @@ export interface VideoGenerationDeps {
   db: any;
   logger?: any;
   schema?: any;
+  sourceResolver?: VideoSourceImageResolver;
 }
 
 function getLogger(deps: VideoGenerationDeps) {
@@ -30,6 +32,7 @@ const SAFE_ERROR_SUMMARIES: Record<string, string> = {
   DB_FINALIZATION_FAILURE:
     "Database finalization failed; storage may need cleanup.",
   INCONSISTENT_STATE: "The attempt is in an inconsistent state.",
+  SOURCE_RESOLUTION_FAILED: "Failed to resolve source image artifacts.",
 };
 
 function safeSummary(code: string, fallback: string): string {
@@ -301,6 +304,38 @@ export async function processVideoGenerationStep(
   probe: VideoProbeAdapter,
   storage: VideoStorageAdapter,
 ): Promise<ProcessVideoStepResult> {
+  const sourceResolver = deps.sourceResolver;
+
+  if (!attempt) {
+    const log = getLogger(deps);
+    log.error("processVideoGenerationStep called with null attempt");
+    return {
+      status: "failed",
+      attemptId: "unknown",
+      failureCode: "ATTEMPT_NOT_FOUND",
+    };
+  }
+
+  return processVideoGenerationStepInternal(
+    deps,
+    attempt,
+    workerId,
+    provider,
+    probe,
+    storage,
+    sourceResolver,
+  );
+}
+
+async function processVideoGenerationStepInternal(
+  deps: VideoGenerationDeps,
+  attempt: VideoAttemptWithJob,
+  workerId: string,
+  provider: VideoProviderAdapter,
+  probe: VideoProbeAdapter,
+  storage: VideoStorageAdapter,
+  sourceResolver: VideoSourceImageResolver | undefined,
+): Promise<ProcessVideoStepResult> {
   const log = getLogger(deps);
   const persisted = await getCurrentAttemptStatus(deps.db, attempt.attemptId);
 
@@ -343,7 +378,13 @@ export async function processVideoGenerationStep(
 
   switch (persisted.attemptStatus) {
     case "queued":
-      return await stepSubmit(deps, attempt, workerId, provider);
+      return await stepSubmit(
+        deps,
+        attempt,
+        workerId,
+        provider,
+        sourceResolver,
+      );
     case "provider_pending":
       return await stepPoll(deps, attempt, workerId, provider);
     case "downloading":
@@ -385,8 +426,60 @@ async function stepSubmit(
   attempt: VideoAttemptWithJob,
   workerId: string,
   provider: VideoProviderAdapter,
+  sourceResolver?: VideoSourceImageResolver,
 ): Promise<ProcessVideoStepResult> {
   const log = getLogger(deps);
+
+  let firstImageRef = `artifact:${attempt.firstImageArtifactId}`;
+  let lastImageRef = `artifact:${attempt.lastImageArtifactId}`;
+
+  if (sourceResolver) {
+    try {
+      const [firstResolved, lastResolved] = await Promise.all([
+        sourceResolver.resolve({
+          artifactId: attempt.firstImageArtifactId,
+          runId: attempt.runId,
+          scenePlanId: attempt.scenePlanId,
+          sceneIndex: attempt.sceneIndex,
+          frameRole: "first",
+        }),
+        sourceResolver.resolve({
+          artifactId: attempt.lastImageArtifactId,
+          runId: attempt.runId,
+          scenePlanId: attempt.scenePlanId,
+          sceneIndex: attempt.sceneIndex,
+          frameRole: "last",
+        }),
+      ]);
+      firstImageRef = firstResolved.signedUrl;
+      lastImageRef = lastResolved.signedUrl;
+    } catch (error) {
+      log.error(
+        { err: error, attemptId: attempt.attemptId },
+        "Source image resolution failed",
+      );
+      await failAttempt(
+        deps,
+        attempt,
+        workerId,
+        "SOURCE_RESOLUTION_FAILED",
+        safeSummary(
+          "SOURCE_RESOLUTION_FAILED",
+          "Failed to resolve source image artifacts.",
+        ),
+        {
+          exceptionClass:
+            error instanceof Error ? error.constructor.name : "Unknown",
+          correlationId: attempt.attemptId,
+        },
+      );
+      return {
+        status: "failed",
+        attemptId: attempt.attemptId,
+        failureCode: "SOURCE_RESOLUTION_FAILED",
+      };
+    }
+  }
 
   await deps.db.transaction(async (tx: any) => {
     await tx.execute(sql`
@@ -407,8 +500,8 @@ async function stepSubmit(
       settings: attempt.settings,
       firstImageArtifactId: attempt.firstImageArtifactId,
       lastImageArtifactId: attempt.lastImageArtifactId,
-      firstImageRef: `artifact:${attempt.firstImageArtifactId}`,
-      lastImageRef: `artifact:${attempt.lastImageArtifactId}`,
+      firstImageRef,
+      lastImageRef,
     });
 
     await deps.db.transaction(async (tx: any) => {

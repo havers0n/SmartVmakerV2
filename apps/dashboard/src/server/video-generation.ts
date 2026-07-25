@@ -483,11 +483,8 @@ export async function enqueueVideoGeneration(
 
     const settings = {
       schemaVersion: SETTINGS_VERSION,
-      durationSecondsPerScene: production?.targetDurationSeconds
-        ? Math.floor(
-            production.targetDurationSeconds / Math.max(1, scenes.length),
-          )
-        : 6,
+      durationSecondsPerScene: 6,
+      resolution: aspectRatio === "9:16" ? "768P" : "1080P",
       aspectRatio,
       mode: "start_end_image_to_video",
       promptCompilerVersion: PROMPT_COMPILER_VERSION,

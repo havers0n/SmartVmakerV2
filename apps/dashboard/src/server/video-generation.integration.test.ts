@@ -1734,4 +1734,77 @@ describe.sequential("video-generation integration", () => {
       );
     });
   });
+
+  it("freezes MiniMax production video settings at 6 seconds", async () => {
+    const enq = await enqueueVideoGeneration(
+      owner,
+      projectId,
+      runId,
+      {
+        approvedRevisionId: revisionId,
+        scenePlanId,
+        targets: [{ sceneIndex: 0, firstImageArtifactId, lastImageArtifactId }],
+      },
+      `prod-freeze-${randomUUID()}`,
+    );
+
+    const [attempt] = await db
+      .select()
+      .from(videoAttempts)
+      .where(eq(videoAttempts.id, enq.attempts[0].id));
+
+    expect(attempt.provider).toBe("minimax");
+    expect(attempt.modelId).toBe("minimax-halu-video");
+    const settings = attempt.settings as Record<string, unknown>;
+    expect(settings.durationSecondsPerScene).toBe(6);
+    const res = settings.resolution as string;
+    expect(["768P", "1080P"]).toContain(res);
+  });
+
+  it("retry preserves frozen production video settings", async () => {
+    const enq = await enqueueVideoGeneration(
+      owner,
+      projectId,
+      runId,
+      {
+        approvedRevisionId: revisionId,
+        scenePlanId,
+        targets: [{ sceneIndex: 0, firstImageArtifactId, lastImageArtifactId }],
+      },
+      `prod-retry-${randomUUID()}`,
+    );
+
+    const originalId = enq.attempts[0].id;
+
+    await db
+      .update(videoAttempts)
+      .set({
+        status: "failed",
+        failureCode: "TEST_FAILURE",
+        completedAt: new Date().toISOString(),
+      })
+      .where(eq(videoAttempts.id, originalId));
+
+    const retry = await retryVideoAttempt(
+      owner,
+      projectId,
+      runId,
+      originalId,
+      `prod-retry-key-${randomUUID()}`,
+    );
+
+    const [stored] = await db
+      .select()
+      .from(videoAttempts)
+      .where(eq(videoAttempts.id, retry.attempt.id));
+
+    expect(stored.firstImageArtifactId).toBe(firstImageArtifactId);
+    expect(stored.lastImageArtifactId).toBe(lastImageArtifactId);
+    expect(stored.provider).toBe("minimax");
+    expect(stored.modelId).toBe("minimax-halu-video");
+    const s = stored.settings as Record<string, unknown>;
+    expect(s.durationSecondsPerScene).toBe(6);
+    const res = s.resolution as string;
+    expect(["768P", "1080P"]).toContain(res);
+  });
 });
