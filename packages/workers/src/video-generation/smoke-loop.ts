@@ -2,6 +2,7 @@ import {
   POLL_INTERVAL_MS,
   DEFAULT_MAX_DURATION_MS,
 } from "./smoke-test-config.js";
+import { randomUUID } from "node:crypto";
 
 export { POLL_INTERVAL_MS, DEFAULT_MAX_DURATION_MS };
 
@@ -46,7 +47,7 @@ export async function runSmokeLoop(config: {
   const sleepFn =
     config.sleepFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const startTime = Date.now();
-  const workerId = `video-smoke-${config.attemptId}`;
+  const workerId = randomUUID();
   let stepCount = 0;
 
   log.log(`[smoke] Will process attempt ${config.attemptId} only.`);

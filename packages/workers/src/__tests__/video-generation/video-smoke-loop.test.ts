@@ -51,6 +51,10 @@ describe("runSmokeLoop", () => {
     } as any);
     expect(p.mock.calls[0][1].externalJobId).toBeNull();
     expect(p.mock.calls[1][1].externalJobId).toBe("abc");
+    expect(c.mock.calls[0][1]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(c.mock.calls[0][1]).not.toMatch(/^video-smoke-/);
   });
 
   it("2. reloads persisted externalOutputRef after poll", async () => {
