@@ -18,6 +18,14 @@ import { validateBaseUrl } from "./minimax-video-provider-adapter.js";
 
 const logger = createLogger({ name: "video-worker" });
 
+interface ShutdownRuntime {
+  requestShutdown: () => void;
+}
+
+interface ShutdownLogger {
+  fatal: (...args: any[]) => void;
+}
+
 process.on("uncaughtException", (err) => {
   const msg = String(err);
   if (
@@ -104,20 +112,50 @@ async function main(): Promise<void> {
     logger,
   });
 
-  process.once("SIGTERM", () => runtime.requestShutdown());
-  process.once("SIGINT", () => runtime.requestShutdown());
-
   const shutdownTimeoutMs = 180_000 + 10_000;
+  const clearShutdownWatchdog = setupShutdownHandlers(
+    runtime,
+    logger,
+    shutdownTimeoutMs,
+  );
+
+  try {
+    await runtime.run();
+  } finally {
+    clearShutdownWatchdog();
+  }
+}
+
+export function setupShutdownHandlers(
+  runtime: ShutdownRuntime,
+  logger: ShutdownLogger,
+  shutdownTimeoutMs: number,
+): () => void {
+  let shutdownWatchdog: ReturnType<typeof setTimeout> | undefined;
+
+  const requestShutdown = () => {
+    runtime.requestShutdown();
+
+    if (shutdownWatchdog) return;
+
+    shutdownWatchdog = setTimeout(() => {
+      process.emit("SIGALRM" as any);
+    }, shutdownTimeoutMs).unref();
+  };
+
+  process.once("SIGTERM", requestShutdown);
+  process.once("SIGINT", requestShutdown);
   process.once("SIGALRM" as any, () => {
     logger.fatal("Shutdown timeout exceeded; forcing exit");
     process.exit(1);
   });
 
-  setTimeout(() => {
-    process.emit("SIGALRM" as any);
-  }, shutdownTimeoutMs).unref();
-
-  await runtime.run();
+  return () => {
+    if (shutdownWatchdog) {
+      clearTimeout(shutdownWatchdog);
+      shutdownWatchdog = undefined;
+    }
+  };
 }
 
 if (process.env.NODE_ENV !== "test") {
