@@ -61,7 +61,7 @@ export class VideoWorkerRuntime {
     this.storage = opts.storage;
     this.sourceResolver = opts.sourceResolver;
     this.logger = opts.logger ?? console;
-    this.workerId = opts.workerId ?? `video-${randomUUID()}`;
+    this.workerId = opts.workerId ?? randomUUID();
     this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.errorBackoffMs = opts.errorBackoffMs ?? DEFAULT_ERROR_BACKOFF_MS;
     this.recoveryIntervalMs =
