@@ -57,8 +57,8 @@ export interface MinimaxVideoProviderConfig {
 }
 
 interface MiniMaxCreateResp {
-  task_id: string;
-  base_resp: MiniMaxBaseResp;
+  task_id?: string;
+  base_resp?: MiniMaxBaseResp;
 }
 
 interface MiniMaxQueryResp {
@@ -73,6 +73,11 @@ interface MiniMaxFileResp {
   base_resp: MiniMaxBaseResp;
 }
 
+interface MiniMaxHttpResponse<T> {
+  data: T;
+  httpStatus: number;
+}
+
 function isAllowedDownloadHost(hostname: string, rules: string[]): boolean {
   const host = hostname.toLowerCase();
   return rules.some((rule) => host === rule || host.endsWith(`.${rule}`));
@@ -83,6 +88,53 @@ function safeErrorSummary(message: string): string {
     return message.slice(0, 197) + "...";
   }
   return message;
+}
+
+function sanitizeProviderStatusMessage(value: unknown): string {
+  const sanitized = String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/https?:\/\/\S+/gi, "[redacted-url]")
+    .replace(/(bearer\s+)\S+/gi, "$1[redacted]")
+    .replace(/((?:api[_-]?key|token|secret|authorization)\s*[:=]\s*)\S+/gi, "$1[redacted]")
+    .trim();
+  return sanitized.slice(0, 200);
+}
+
+function providerRejectionError(
+  statusCode: number,
+  statusMessage: unknown,
+  httpStatus: number,
+): Error & {
+  providerFailureCode: string;
+  providerFailureSummary: string;
+  providerDiagnostics: {
+    status_code: number;
+    status_msg: string;
+    http_status: number;
+  };
+} {
+  const mapped = mapStatusCode(statusCode);
+  const safeStatusMessage = sanitizeProviderStatusMessage(statusMessage);
+  const error = new Error(
+    `${mapped.code}: ${mapped.summary} (status_code=${statusCode}; status_msg=${safeStatusMessage || "[empty]"}; http_status=${httpStatus})`,
+  ) as Error & {
+    providerFailureCode: string;
+    providerFailureSummary: string;
+    providerDiagnostics: {
+      status_code: number;
+      status_msg: string;
+      http_status: number;
+    };
+  };
+  error.providerFailureCode = mapped.code;
+  error.providerFailureSummary = safeErrorSummary(mapped.summary);
+  error.providerDiagnostics = {
+    status_code: statusCode,
+    status_msg: safeStatusMessage,
+    http_status: httpStatus,
+  };
+  return error;
 }
 
 function mapStatusCode(code: number): { code: string; summary: string } {
@@ -194,7 +246,7 @@ export function createMiniMaxVideoProviderAdapter(
     init: RequestInit,
     timeoutMs: number,
     signal?: AbortSignal,
-  ): Promise<T> {
+  ): Promise<MiniMaxHttpResponse<T>> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -219,7 +271,7 @@ export function createMiniMaxVideoProviderAdapter(
       }
 
       const data = (await res.json()) as T;
-      return data;
+      return { data, httpStatus: res.status };
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         throw new Error("PROVIDER_TIMEOUT");
@@ -326,7 +378,7 @@ export function createMiniMaxVideoProviderAdapter(
       prompt_optimizer: promptOptimizer,
     };
 
-    const resp = await miniMaxFetch<MiniMaxCreateResp>(
+    const response = await miniMaxFetch<MiniMaxCreateResp>(
       "/v1/video_generation",
       {
         method: "POST",
@@ -336,12 +388,27 @@ export function createMiniMaxVideoProviderAdapter(
       signal,
     );
 
-    if (!resp.task_id) {
+    const resp = response.data;
+    const statusCode = resp?.base_resp?.status_code;
+    if (typeof statusCode === "number" && Number.isFinite(statusCode) && statusCode !== 0) {
+      throw providerRejectionError(
+        statusCode,
+        resp.base_resp?.status_msg,
+        response.httpStatus,
+      );
+    }
+
+    const taskId = typeof resp.task_id === "string" ? resp.task_id.trim() : "";
+    if (statusCode === 0 && !taskId) {
       throw new Error("PROVIDER_RESPONSE_INVALID: No task_id in response");
     }
 
+    if (!taskId) {
+      throw new Error("PROVIDER_RESPONSE_INVALID: No usable base_resp or task_id in response");
+    }
+
     return {
-      externalJobId: resp.task_id,
+      externalJobId: taskId,
       providerRequestId: resp.base_resp?.status_code?.toString(),
     };
   }
@@ -354,13 +421,14 @@ export function createMiniMaxVideoProviderAdapter(
     | { status: "succeeded"; outputRef: string }
     | { status: "failed"; failureCode: string; failureSummary: string }
   > {
-    const resp = await miniMaxFetch<MiniMaxQueryResp>(
+    const response = await miniMaxFetch<MiniMaxQueryResp>(
       `/v1/query/video_generation?task_id=${encodeURIComponent(input.externalJobId)}`,
       { method: "GET" },
       pollTimeoutMs,
       input.signal,
     );
 
+    const resp = response.data;
     if (!resp.status) {
       throw new Error("PROVIDER_RESPONSE_INVALID: No status in query response");
     }
@@ -397,13 +465,14 @@ export function createMiniMaxVideoProviderAdapter(
     outputRef: string;
     signal?: AbortSignal;
   }): Promise<{ buffer: Buffer; sourceMimeType: string }> {
-    const fileResp = await miniMaxFetch<MiniMaxFileResp>(
+    const response = await miniMaxFetch<MiniMaxFileResp>(
       `/v1/files/retrieve?file_id=${encodeURIComponent(input.outputRef)}`,
       { method: "GET" },
       downloadTimeoutMs,
       input.signal,
     );
 
+    const fileResp = response.data;
     const downloadUrl = fileResp?.file?.download_url;
     if (!downloadUrl) {
       throw new Error(
