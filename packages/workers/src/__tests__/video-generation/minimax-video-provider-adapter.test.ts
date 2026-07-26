@@ -27,6 +27,30 @@ function makeInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
+async function captureSubmitError(responseBody: unknown) {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify(responseBody), { status: 200 }),
+      ),
+  );
+
+  const adapter = createMiniMaxVideoProviderAdapter({
+    apiKey: "test-key",
+    baseUrl: BASE_URL,
+  });
+
+  try {
+    await adapter.submit(makeInput());
+  } catch (error) {
+    return error as Error & Record<string, unknown>;
+  }
+
+  throw new Error("Expected submit to reject");
+}
+
 describe("MiniMaxVideoProviderAdapter", () => {
   let adapter: ReturnType<typeof createMiniMaxVideoProviderAdapter>;
 
@@ -59,6 +83,84 @@ describe("MiniMaxVideoProviderAdapter", () => {
     const call = fetchSpy.mock.calls[0];
     const body = JSON.parse(call[1].body);
     expect(body.model).toBe("MiniMax-Hailuo-02");
+  });
+
+  it("1a. maps non-zero submit status code to a deterministic provider rejection", async () => {
+    const error = await captureSubmitError({
+      base_resp: { status_code: 1002, status_msg: "rate limited" },
+    });
+
+    expect(error.message).toContain("PROVIDER_RATE_LIMITED");
+    expect(error.message).toContain("status_code=1002");
+    expect(error.message).toContain("http_status=200");
+    expect(error.providerFailureCode).toBe("PROVIDER_RATE_LIMITED");
+    expect(error.providerDiagnostics).toEqual({
+      status_code: 1002,
+      status_msg: "rate limited",
+      http_status: 200,
+    });
+  });
+
+  it("1b. maps status code 1008 to insufficient balance", async () => {
+    const error = await captureSubmitError({
+      base_resp: { status_code: 1008, status_msg: "insufficient balance" },
+    });
+
+    expect(error.providerFailureCode).toBe("PROVIDER_REJECTED");
+    expect(error.providerFailureSummary).toBe(
+      "Video provider account has insufficient balance.",
+    );
+  });
+
+  it("1c. maps status code 2013 to invalid parameters", async () => {
+    const error = await captureSubmitError({
+      base_resp: { status_code: 2013, status_msg: "invalid parameters" },
+    });
+
+    expect(error.providerFailureCode).toBe("PROVIDER_REJECTED");
+    expect(error.providerFailureSummary).toBe(
+      "Video provider received invalid parameters.",
+    );
+  });
+
+  it("1d. keeps status code 0 without task_id as invalid response", async () => {
+    const error = await captureSubmitError({
+      base_resp: { status_code: 0, status_msg: "success" },
+    });
+
+    expect(error.message).toBe(
+      "PROVIDER_RESPONSE_INVALID: No task_id in response",
+    );
+    expect(error.providerFailureCode).toBeUndefined();
+  });
+
+  it("1e. keeps malformed response shapes as invalid response", async () => {
+    const error = await captureSubmitError({ unexpected: true });
+
+    expect(error.message).toBe(
+      "PROVIDER_RESPONSE_INVALID: No usable base_resp or task_id in response",
+    );
+    expect(error.providerFailureCode).toBeUndefined();
+  });
+
+  it("1f. sanitizes provider diagnostics without credentials or signed URLs", async () => {
+    const error = await captureSubmitError({
+      base_resp: {
+        status_code: 2013,
+        status_msg:
+          "invalid https://r2.example.com/source.png?X-Amz-Signature=secret Bearer api-secret token=private",
+      },
+    });
+
+    const serialized = JSON.stringify({
+      message: error.message,
+      diagnostics: error.providerDiagnostics,
+    });
+    expect(serialized).not.toContain("api-secret");
+    expect(serialized).not.toContain("private");
+    expect(serialized).not.toContain("X-Amz-Signature=secret");
+    expect(serialized).not.toContain("https://r2.example.com");
+    expect(serialized).toContain("[redacted-url]");
   });
 
   it("2. rejects unsupported provider before fetch", async () => {
