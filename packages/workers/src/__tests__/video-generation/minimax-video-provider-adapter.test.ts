@@ -30,9 +30,11 @@ function makeInput(overrides: Record<string, unknown> = {}) {
 async function captureSubmitError(responseBody: unknown) {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(responseBody), { status: 200 }),
-    ),
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify(responseBody), { status: 200 }),
+      ),
   );
 
   const adapter = createMiniMaxVideoProviderAdapter({
@@ -126,7 +128,9 @@ describe("MiniMaxVideoProviderAdapter", () => {
       base_resp: { status_code: 0, status_msg: "success" },
     });
 
-    expect(error.message).toBe("PROVIDER_RESPONSE_INVALID: No task_id in response");
+    expect(error.message).toBe(
+      "PROVIDER_RESPONSE_INVALID: No task_id in response",
+    );
     expect(error.providerFailureCode).toBeUndefined();
   });
 

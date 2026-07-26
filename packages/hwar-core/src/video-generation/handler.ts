@@ -529,30 +529,26 @@ async function stepSubmit(
       providerFailureSummary?: string;
       providerDiagnostics?: Record<string, unknown>;
     };
-    const failureCode = providerError.providerFailureCode ?? "PROVIDER_SUBMISSION_AMBIGUOUS";
-    const failureSummary = providerError.providerFailureSummary ?? safeSummary(
-      "PROVIDER_SUBMISSION_AMBIGUOUS",
-      "Video submission failed before a confirmed external job ID was received.",
-    );
+    const failureCode =
+      providerError.providerFailureCode ?? "PROVIDER_SUBMISSION_AMBIGUOUS";
+    const failureSummary =
+      providerError.providerFailureSummary ??
+      safeSummary(
+        "PROVIDER_SUBMISSION_AMBIGUOUS",
+        "Video submission failed before a confirmed external job ID was received.",
+      );
     log.error(
       { err: error, attemptId: attempt.attemptId },
       "Video provider submit failed",
     );
 
-    await failAttempt(
-      deps,
-      attempt,
-      workerId,
-      failureCode,
-      failureSummary,
-      {
-        exceptionClass:
-          error instanceof Error ? error.constructor.name : "Unknown",
-        correlationId: attempt.attemptId,
-        errorMessage: errMessage,
-        ...providerError.providerDiagnostics,
-      },
-    );
+    await failAttempt(deps, attempt, workerId, failureCode, failureSummary, {
+      exceptionClass:
+        error instanceof Error ? error.constructor.name : "Unknown",
+      correlationId: attempt.attemptId,
+      errorMessage: errMessage,
+      ...providerError.providerDiagnostics,
+    });
 
     return {
       status: "failed",

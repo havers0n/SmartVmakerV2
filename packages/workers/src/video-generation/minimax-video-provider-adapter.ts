@@ -96,7 +96,10 @@ function sanitizeProviderStatusMessage(value: unknown): string {
     .replace(/\s+/g, " ")
     .replace(/https?:\/\/\S+/gi, "[redacted-url]")
     .replace(/(bearer\s+)\S+/gi, "$1[redacted]")
-    .replace(/((?:api[_-]?key|token|secret|authorization)\s*[:=]\s*)\S+/gi, "$1[redacted]")
+    .replace(
+      /((?:api[_-]?key|token|secret|authorization)\s*[:=]\s*)\S+/gi,
+      "$1[redacted]",
+    )
     .trim();
   return sanitized.slice(0, 200);
 }
@@ -390,7 +393,11 @@ export function createMiniMaxVideoProviderAdapter(
 
     const resp = response.data;
     const statusCode = resp?.base_resp?.status_code;
-    if (typeof statusCode === "number" && Number.isFinite(statusCode) && statusCode !== 0) {
+    if (
+      typeof statusCode === "number" &&
+      Number.isFinite(statusCode) &&
+      statusCode !== 0
+    ) {
       throw providerRejectionError(
         statusCode,
         resp.base_resp?.status_msg,
@@ -404,7 +411,9 @@ export function createMiniMaxVideoProviderAdapter(
     }
 
     if (!taskId) {
-      throw new Error("PROVIDER_RESPONSE_INVALID: No usable base_resp or task_id in response");
+      throw new Error(
+        "PROVIDER_RESPONSE_INVALID: No usable base_resp or task_id in response",
+      );
     }
 
     return {
